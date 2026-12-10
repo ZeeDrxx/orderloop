@@ -21,6 +21,7 @@ jobs:
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run db:migrate   # the CLI runs on Node's type stripping: catches non-erasable syntax
       - run: npm test          # OData client, mock SAP, sync against PostgreSQL, Functions handler
       - run: npm run build
       - name: Functions bundle

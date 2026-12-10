@@ -12,6 +12,12 @@ It then answers the questions finance asks every week:
 - Where is each order: delivered, invoiced, paid?
 - How long does cash take to come in?
 - Who is overdue, and by how much?
+- Which customers pay late as a habit, and can the numbers be trusted?
+
+![OrderLoop architecture](docs/architecture/orderloop-architecture.png)
+
+**Documents:** [architecture poster (PDF)](docs/architecture/orderloop-architecture.pdf) ·
+[project report (PDF)](docs/report/orderloop-report.pdf), with its [LaTeX sources](docs/report/latex/).
 
 ```
  SAP S/4HANA Cloud (OData V2)                Azure Functions (hourly timer)               PostgreSQL
@@ -51,6 +57,20 @@ an incremental sync pick up only what changed:
 ```bash
 curl -X POST "localhost:4004/mock/advance?days=14"
 ```
+
+## The dashboard
+
+| Page | What it shows |
+|---|---|
+| **Overview** `/` | DSO, open and overdue receivables, on-time delivery; pipeline by stage; invoiced vs collected over 12 months; cycle times; ageing; who to call; latest sync per entity |
+| **Orders** `/orders` | every sales order with its stage and dates, filter by stage or customer, CSV export |
+| **Order** `/orders/[id]` | SAP-style **document flow**: order → delivery → invoice (cancelled ones too) → receivable → payment, with the order's cycle times |
+| **Customers** `/customers` | payment scorecard per customer: average days late, share paid on time, open and overdue amounts, **grade A–D** |
+| **Customer** `/customers/[id]` | open items with days overdue, and order history |
+| **Data quality** `/quality` | seven reconciliation checks between the mirrored documents, and the sync history with watermarks |
+
+CSV exports (UTF-8 with BOM, so Excel reads accents): `/api/export/orders?stage=&q=`, `/api/export/customers`,
+`/api/export/receivables` (the collections worklist, most overdue first).
 
 ## Against the real SAP sandbox
 
@@ -101,6 +121,23 @@ The KPIs:
 - **Receivables ageing:** not due, 1–30, 31–60, 61–90, 90+ days past due.
 - **DSO** over 90 days: open receivables ÷ invoiced amount × 90, per currency.
 
+Second layer ([`003_insights.sql`](db/migrations/003_insights.sql)):
+- **`o2c_customers`:** days paid after the due date, per cleared item, averaged per customer. Grade **D** if
+  over 30 days late on average or anything 90+ days overdue, **C** over 10 days or 61–90 overdue, **B** over
+  2 days or 31–60 overdue, **A** otherwise.
+- **`o2c_monthly`:** ordered, invoiced (net + tax, live invoices) and collected (cleared receivables) per month.
+- **`o2c_data_quality`:** one row per reconciliation rule, with the failing count and up to five sample keys:
+
+| Rule | Severity | Catches |
+|---|---|---|
+| `invoice_without_receivable` | error | a live invoice older than 3 days with no receivable: accounting not synced, or a reference-field mismatch |
+| `amount_mismatch` | error | receivable ≠ invoice net + tax |
+| `open_receivable_on_cancelled_invoice` | error | a cancelled invoice still carrying an open item |
+| `receivable_without_invoice` | warning | a receivable whose reference matches no mirrored invoice |
+| `order_unknown_customer` | warning | an order whose sold-to party is not a mirrored customer |
+| `invoiced_before_delivery` | warning | an invoice dated before goods issue |
+| `delivery_without_order` | warning | a delivery with no sales-order link |
+
 ## Deploy to Azure
 
 ```bash
@@ -129,7 +166,7 @@ If every entity fails, the invocation fails, so an Application Insights alert ca
 
 ```bash
 docker compose up -d postgres
-DATABASE_URL=postgres://orderloop:orderloop@localhost:5432/orderloop npm test    # 24 tests
+DATABASE_URL=postgres://orderloop:orderloop@localhost:5432/orderloop npm test    # 30 tests
 ```
 
 - **OData client:**
@@ -140,6 +177,10 @@ DATABASE_URL=postgres://orderloop:orderloop@localhost:5432/orderloop npm test   
   - re-runs are idempotent
   - **30 simulated days later**, an incremental run fetches only what changed and picks up the new payments
   - one failing entity leaves the others intact and is recorded
+  - data-quality checks pass on consistent data and catch a corrupted receivable amount
+  - customer grades match the payment history; the monthly trend adds up to the documents
+  - the document flow of a paid order, and of one whose first invoice was cancelled
+- **CSV writer:** quoting, column order, empty input.
 - **Azure Functions handler:** partial failure warns, total failure throws.
 
 CI also builds the dashboard and the Functions bundle, and smoke-tests the whole Docker stack.
@@ -148,14 +189,17 @@ CI also builds the dashboard and the Functions bundle, and smoke-tests the whole
 
 ```
 src/core/       odata.ts (client) · entities.ts (SAP → rows) · sync.ts · o2c.ts (read models) · probe.ts · cli.ts
-db/migrations/  001 tables · 002 order-to-cash views
-src/app/        Next.js dashboard: overview, orders, /api/sync, /api/health
+db/migrations/  001 tables · 002 order-to-cash views · 003 customers, monthly trend, data quality
+src/app/        Next.js dashboard: overview, orders, order flow, customers, data quality, CSV exports, /api/sync, /api/health
 functions/      Azure Functions: hourly timer + HTTP trigger, bundled with esbuild
 mock-sap/       deterministic O2C world + OData V2 server (filters, paging, $expand)
 infra/          Bicep for Azure
 powerbi/        DAX measures, read-only role, report guide
+docs/           architecture poster (HTML source → PDF/PNG) · project report (LaTeX → PDF)
 ```
 
 ## License
 
-MIT
+Dual-licensed: [GNU AGPL v3](LICENSE) for everyone, or a commercial licence for uses the AGPL does not
+allow, such as a closed product or a hosted service without publishing changes. See [LICENSING.md](LICENSING.md).
+Versions up to commit `be49cfa` were published under MIT.

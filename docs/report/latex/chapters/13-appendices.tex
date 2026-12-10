@@ -1,0 +1,68 @@
+\chapter{Running the project}\label{app:run}
+
+\paragraph{Locally, without SAP.}
+\begin{lstlisting}
+docker compose up --build            # PostgreSQL, mock SAP, dashboard on :3000
+curl -X POST -H "Authorization: Bearer local-sync-token-change-me" localhost:3000/api/sync
+curl -X POST "localhost:4004/mock/advance?days=14"   # move the mock's clock
+\end{lstlisting}
+
+\paragraph{Against the SAP sandbox.}
+\begin{lstlisting}
+SAP_API_KEY=<key> npm run sap:probe
+SAP_API_KEY=<key> DATABASE_URL=postgres://... npm run sync
+\end{lstlisting}
+
+\paragraph{Tests.}
+\begin{lstlisting}
+docker compose up -d postgres
+DATABASE_URL=postgres://orderloop:orderloop@localhost:5432/orderloop npm test
+\end{lstlisting}
+
+\paragraph{Azure.}
+\begin{lstlisting}
+az group create -n orderloop-rg -l francecentral
+az deployment group create -g orderloop-rg -f infra/main.bicep -p infra/main.bicepparam
+cd functions && npm ci && npm run build && func azure functionapp publish <app>
+\end{lstlisting}
+
+\chapter{Data-quality view (excerpt)}\label{app:dq}
+
+\begin{lstlisting}[language=SQLx]
+CREATE VIEW o2c_data_quality AS
+WITH checks AS (
+  SELECT 'invoice_without_receivable' AS rule, 'error' AS severity,
+         'Live invoice older than 3 days with no receivable in accounting' AS description,
+         array_agg(b.billing_document ORDER BY b.billing_document) AS keys
+  FROM billing_documents b
+  WHERE NOT b.is_cancelled AND b.billing_date < now() - interval '3 days'
+    AND NOT EXISTS (SELECT 1 FROM receivables r WHERE r.billing_document = b.billing_document)
+  UNION ALL
+  SELECT 'amount_mismatch', 'error', 'Receivable amount differs from invoice net + tax',
+         array_agg(b.billing_document ORDER BY b.billing_document)
+  FROM billing_documents b
+  JOIN (SELECT billing_document, sum(amount) AS amount
+        FROM receivables GROUP BY billing_document) r USING (billing_document)
+  WHERE NOT b.is_cancelled
+    AND abs(r.amount - (b.net_amount + coalesce(b.tax_amount, 0))) > 0.01
+  -- ... five more rules, see db/migrations/003_insights.sql
+)
+SELECT rule, severity, description,
+       coalesce(cardinality(keys), 0) AS failing,
+       coalesce(keys[1:5], '{}') AS sample
+FROM checks;
+\end{lstlisting}
+
+\chapter{Repository layout}\label{app:layout}
+
+\begin{lstlisting}
+src/core/       odata.ts · entities.ts · sync.ts · o2c.ts · probe.ts · cli.ts · db.ts
+db/migrations/  001 tables · 002 order-to-cash views · 003 customers, trend, data quality
+src/app/        Next.js dashboard, export routes, /api/sync, /api/health
+functions/      Azure Functions: hourly timer + HTTP trigger (esbuild bundle)
+mock-sap/       deterministic O2C world + OData V2 server
+infra/          Bicep for Azure
+powerbi/        DAX measures, read-only role, report guide
+tests/          Vitest: OData client, sync and views, Functions handler, CSV
+docs/           architecture poster (HTML -> PDF/PNG), this report (LaTeX -> PDF)
+\end{lstlisting}

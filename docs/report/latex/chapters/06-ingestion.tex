@@ -1,0 +1,155 @@
+\chapter{Ingestion}\label{ch:ingestion}
+
+\section{What is read}
+
+Table~\ref{tab:entities} lists the five entities, in the order they are synced (parents first, so
+that links usually find their target). Each is described declaratively by an \code{EntitySpec}: the
+entity set path, the expansion, the target table and key, either an incremental change field or a
+rolling window, a mapping function from an OData record to a row, and optionally a mapping to child
+link rows.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.1cm} >{\raggedright\arraybackslash}p{3.3cm} L}
+    \toprule
+    \textbf{Entity (entity set)} & \textbf{Change detection} & \textbf{Notes} \\
+    \midrule
+    customers\newline\code{A_BusinessPartner} & \code{LastChangeDate} (a day) & expands the address; partners without a customer role are skipped \\
+    sales orders\newline\code{A_SalesOrder} & \code{LastChangeDateTime} & header: amounts, statuses, requested date \\
+    deliveries\newline\code{A_OutbDeliveryHeader} & \code{LastChangeDate} (a day) & expands items to build \code{delivery_links} \\
+    billing documents\newline\code{A_BillingDocument} & \code{LastChangeDateTime} & expands items to build \code{billing_links}; cancellation flag \\
+    receivables\newline\code{A_OperationalAcctg-} \code{DocItemCube} & rolling 400-day window on \code{PostingDate} & customer items only (\code{FinancialAccountType eq 'D'}) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Entities, their OData entity sets and how changes are detected.}
+  \label{tab:entities}
+\end{table}
+
+Field names follow the SAP API reference. Where SAP exposes the same fact under different names
+across releases, the mapper tries the known alternatives in order: the invoice that created a
+receivable is read from \code{OriginalReferenceDocument}, then \code{DocumentReferenceID}, then
+\code{AssignmentReference}. Before syncing a new system, \code{npm run sap:probe} fetches one page of
+each entity and reports which mapped fields are missing.
+
+\section{Relational schema}
+
+\begin{figure}[ht]
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[font=\scriptsize,
+      tbl/.style={draw=ink, rounded corners=2pt, fill=white, align=left, inner sep=4pt, text width=3.1cm},
+      lnk/.style={tbl, draw=stonel, text width=2.6cm},
+      rel/.style={draw=stone, -{Stealth[length=1.6mm]}}]
+    \node[tbl] (cu) at (0,0) {\textbf{customers}\\\textit{key: customer}\\name, city, country};
+    \node[tbl] (so) at (4.4,0) {\textbf{sales\_orders}\\\textit{key: sales\_order}\\sold\_to, created\_on, requested\_delivery, net\_amount, currency, statuses};
+    \node[lnk] (dl) at (4.4,-2.6) {\textbf{delivery\_links}\\\textit{key: delivery, sales\_order}};
+    \node[tbl] (de) at (0,-2.6) {\textbf{deliveries}\\\textit{key: delivery}\\goods\_issue\_date, planned\_goods\_issue};
+    \node[lnk] (bl) at (8.6,-2.6) {\textbf{billing\_links}\\\textit{key: billing\_document, sales\_order, delivery}};
+    \node[tbl] (bd) at (8.6,0) {\textbf{billing\_documents}\\\textit{key: billing\_document}\\billing\_date, net/tax, is\_cancelled};
+    \node[tbl] (ar) at (8.6,-5) {\textbf{receivables}\\\textit{key: company\_code, fiscal\_year, accounting\_document, item}\\billing\_document, net\_due\_date, clearing\_date, amount};
+    \node[lnk, text width=3.1cm] (ss) at (0,-5) {\textbf{sync\_state}\\\textit{key: entity}, watermark\\[2pt]\textbf{sync\_runs}\\id, entity, status, counts, error};
+    \draw[rel] (so) -- node[above]{sold\_to} (cu);
+    \draw[rel] (dl) -- (so);
+    \draw[rel] (dl) -- (de);
+    \draw[rel] (bl) -- (bd);
+    \draw[rel] (bl.west) -- ++(-0.6,0) |- ([yshift=-2mm]so.east);
+    \draw[rel] (ar) -- node[left]{billing\_document} (bl);
+  \end{tikzpicture}}
+  \caption{Mirrored tables (migration 001). Keys in italics; link tables carry the many-to-many references.}
+  \label{fig:schema}
+\end{figure}
+
+The schema (figure~\ref{fig:schema}) keeps SAP's keys as primary keys, so an upsert is a natural
+merge. Amounts are \code{numeric(18,2)}: SAP sends Edm.Decimal as strings, and the client keeps them
+as strings end to end so that no value goes through a binary float. Link tables hold the many-to-many
+references from item level; when a parent document is synced, its links are deleted and re-inserted
+in the same transaction, which handles items that were removed in SAP.
+
+\section{The synchronisation algorithm}\label{sec:watermark}
+
+Algorithm~\ref{alg:sync} shows the sync of one entity. All five run in sequence; each is wrapped in
+its own error handler, so a failure is recorded and the next entity still runs.
+
+\begin{algorithm}[ht]
+  \caption{Incremental sync of one entity}\label{alg:sync}
+  \small
+  \begin{algorithmic}[1]
+    \State $w \gets$ \Call{Watermark}{entity} \Comment{null on first run}
+    \State $t_0 \gets$ now; insert a \code{running} row in \code{sync_runs}
+    \If{entity has a change field $f$}
+      \State filter $\gets f \ge \text{startOf}(w)$; order by $f$ \Comment{startOf = day start for Edm.DateTime}
+    \Else
+      \State filter $\gets$ posting date $\ge t_0 - 400$ days, or no filter if $w$ is null
+    \EndIf
+    \For{each page $P$ of the query} \Comment{\code{$top}/\code{$skip}, retried on 429/5xx}
+      \State $R \gets$ map $P$ to rows, drop unmapped, keep the last row per key
+      \State $m \gets \max(m, \max_{r \in R} f(r))$
+      \State \textbf{begin}
+      \State \quad upsert $R$; replace links of the parents in $R$
+      \State \quad $w' \gets \min(m, t_0)$ if incremental, else $t_0$ \Comment{clock guard}
+      \State \quad watermark $\gets \max(\text{watermark}, w')$
+      \State \textbf{commit}
+    \EndFor
+    \State mark the run \code{ok} with counts \textbf{or}, on any error, \code{failed} with the message
+  \end{algorithmic}
+\end{algorithm}
+
+\paragraph{Why no change is lost.} The argument rests on three invariants.
+\begin{enumerate}
+  \item \emph{The watermark only moves together with the data it covers.} Rows and watermark are
+        written in one transaction. A crash after commit loses nothing; a crash before it leaves the
+        old watermark, and the page is read again.
+  \item \emph{The query never starts after a change it has not seen.} The filter uses $\ge$, not $>$,
+        so documents with exactly the watermark's timestamp are re-read. For Edm.DateTime fields,
+        which hold a day, the filter starts at the beginning of the watermark's day: documents changed
+        later on the same day, after the previous run, are still caught. The price is that the
+        boundary day is read again on every run, a handful of documents (section~\ref{sec:results}).
+  \item \emph{The watermark never moves past the run's start.} If the source clock runs ahead, or a
+        document carries a future date, taking the maximum timestamp seen would make later runs skip
+        changes made between now and that future date. Capping at $t_0$ prevents it.
+\end{enumerate}
+Re-reading is harmless because writes are upserts keyed on SAP's identifiers: the sync is idempotent,
+so \enquote{at least once} reading gives an exactly-once result \autocite{helland2012}. One detail
+makes the upsert itself safe: PostgreSQL refuses an \code{INSERT ... ON CONFLICT} that touches the same
+row twice, which happens when SAP returns a document twice in one page while it is being changed. The
+engine collapses duplicates by key, keeping the last copy, before writing.
+
+\paragraph{Receivables.} Clearing a receivable sets its clearing date but moves no timestamp the cube
+API can filter on. A watermark on posting date would never see a payment. Receivables are therefore
+read in full on the first run and, afterwards, over a rolling window of 400 days of posting date.
+The window is a trade-off: an item posted more than 400 days ago and cleared afterwards is missed
+until a full reload. With payment terms of at most 60 days and the mock's latest payer at about two
+months, 400 days leaves a wide margin; the window is a parameter.
+
+\paragraph{Deletes.} Polling cannot see hard deletes. In SAP's O2C flow, documents are cancelled or
+rejected rather than deleted, and both are status changes the sync does see. Deleted items inside a
+document are handled by the link replacement above.
+
+\section{The OData client}
+
+The client is about 130 lines with no dependency. It builds URLs that keep OData syntax readable
+(quotes, dollars and colons are not percent-encoded), pages with \code{$top}/\code{$skip} until a
+short page, and parses SAP's date and decimal formats. Errors are classified: HTTP 429 and 5xx are
+retried up to four times with exponential backoff, honouring \code{Retry-After} when present; any
+other 4xx fails at once with the first 300 characters of SAP's message, because retrying a bad API
+key or a malformed filter only delays the alert. Each request has a 30-second timeout. Authentication
+is either the \code{APIKey} header (Business Accelerator Hub sandbox) or HTTP Basic for a
+communication user on a real tenant.
+
+\section{The mock SAP server}\label{sec:mock}
+
+The mock (\code{mock-sap/}) generates a complete O2C history from a seeded random generator: 34
+business partners (four of them supplier-only, which the sync must skip), around 400 orders over two
+years, deliveries, invoices, about 4\% of first invoices cancelled and re-issued the next day, about 3\%
+of orders rejected, and receivables whose payment date depends on the customer's habit, from five
+days early to 55 days late. Every document's whole future is drawn once, so the data visible at any
+simulated \enquote{today} is a consistent snapshot; moving today forward (\code{POST /mock/advance})
+makes new documents appear and existing ones change, with fresh change timestamps. Document numbers
+are derived from the order index, never from a counter, so a number means the same document in every
+snapshot.
+
+The server implements the subset of OData V2 the client uses: \code{$filter} with \code{and} of
+comparisons on strings, \code{datetime} and \code{datetimeoffset} literals, \code{$orderby},
+paging, and \code{$expand} (unexpanded navigation properties come back as \code{__deferred}). The
+same handler also exists as a \code{fetch} function, so tests run the real client and sync against it
+without a network.

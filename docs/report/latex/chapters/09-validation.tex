@@ -1,0 +1,168 @@
+\chapter{Validation}\label{ch:validation}
+
+\section{Test strategy}
+
+Tests target the places where a mistake would corrupt data silently: the OData client's parsing and
+retries, the sync's incremental behaviour, the SQL views and the Functions handler's failure policy.
+They run with Vitest. The sync and view tests use a real PostgreSQL, a fresh database per run, and the
+mock SAP world through an in-process \code{fetch}; they are skipped when no database is configured.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{l c L}
+    \toprule
+    \textbf{Suite} & \textbf{Tests} & \textbf{What is verified} \\
+    \midrule
+    OData client, queries, mock & 15 & \code{/Date()/} parsing with and without offset, exact decimals, filter literals, field alternatives, URL encoding; the query of a first run, of a date-only change field (whole watermark day) and of the receivables window; paging stop, retry with backoff, fail-fast on 4xx; the mock's \code{$expand}, \code{datetimeoffset} filters, unsupported filters, and a world that only grows over time \\
+    Sync and views & 10 & full first load and supplier skip; a stage for every order; idempotent re-run; incremental run 30 days later picks up new documents and payments; one failing entity is contained and logged; read models; data-quality checks catch a corrupted amount; customer grades; monthly trend adds up and months are consecutive; document flow \\
+    Functions handler & 3 & per-entity logging; partial failure warns; total failure throws \\
+    CSV writer & 2 & quoting, dates, column order, empty input \\
+    \midrule
+    \textbf{Total} & \textbf{30} & all passing \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Automated tests.}
+  \label{tab:tests}
+\end{table}
+
+Continuous integration (GitHub Actions) runs, on every push: install, typecheck, the database
+migration through the command-line tool, the 30 tests against a PostgreSQL~17 service container, the
+dashboard build and the Functions bundle (which is also imported once to catch bundling errors). A
+second job builds the Docker images, starts the whole stack, runs a sync through the API and checks
+that the dashboard renders.
+
+\section{Measurements}\label{sec:results}
+
+\paragraph{Protocol.} A benchmark script creates an empty database, applies the migrations and syncs
+from the mock world pinned to 17 November 2026 (page size 100), then syncs again immediately, then
+moves the world 30 days ahead and syncs a third time. It runs on a Windows laptop with PostgreSQL~17
+in Docker; the figures are medians of five runs, with the range in brackets. Latency figures are the
+mean of 20 calls to each read model.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabular}{l r r r r r r}
+    \toprule
+    \textbf{Run} & \textbf{customers} & \textbf{orders} & \textbf{deliveries} & \textbf{invoices} & \textbf{receivables} & \textbf{time} \\
+    \midrule
+    first load     & 34 & 391 & 384 & 387 & 372 & 1.9 s \footnotesize[1.0--2.8] \\
+    immediate re-run & 1 & 2 & 2 & 2 & 212 & 0.44 s \footnotesize[0.24--0.99] \\
+    30 days later  & 1 & 40 & 23 & 19 & 229 & 0.69 s \footnotesize[0.28--1.2] \\
+    \bottomrule
+  \end{tabular}
+  \caption{Documents fetched per entity and wall time of a full sync.}
+  \label{tab:bench}
+\end{table}
+
+Table~\ref{tab:bench} confirms the behaviour the design predicts. The first load fetches every
+document; 30 of the 34 partners become customers, the four supplier-only ones are skipped. An
+immediate re-run fetches only the boundary: one or two header documents per entity (the documents
+sharing the watermark's timestamp or day) and changes nothing. Thirty simulated days later, the
+incremental run fetches 83 header documents out of the 1\,247 that now exist, about 7\%, in 7 HTTP
+requests instead of 17 for the first load. The receivables window is the dominant cost of every
+incremental run (212 to 229 items), which is the price of seeing payments; it stays bounded by the
+window, not by history.
+
+Read models are fast at this scale: the overview (six queries in parallel) answers in 21~ms, the
+customer scorecards in 21~ms and the data-quality checks in 18~ms (medians). The views are computed
+on every request; chapter~\ref{ch:limits} discusses when that stops being true.
+
+\section{Results on the mock world}
+
+The following figures are those of the dashboard on 10 December 2026, with the mock world at the same
+date (404 orders). They describe a simulated company, not a real one; they are reported to show that
+the model produces coherent, explainable numbers.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabular}{l r @{\hspace{2.5em}} l r}
+    \toprule
+    \multicolumn{2}{l}{\textbf{Cash}} & \multicolumn{2}{l}{\textbf{Flow (last 180 days)}} \\
+    \midrule
+    DSO (90 days) & 66.4 days & order $\to$ delivery & 6.2 days \\
+    open receivables & \mad{4261318} & delivery $\to$ invoice & 1.9 days \\
+    overdue & \mad{1393462} & invoice $\to$ payment & 50.0 days \\
+    items paid on time & 10.3\,\% & on-time delivery & 68.0\,\% \\
+    \midrule
+    \multicolumn{2}{l}{\textbf{Stages}} & \multicolumn{2}{l}{\textbf{Ageing (open items)}} \\
+    \midrule
+    ordered / delivered & 10 / 0 & not due & 25 · \mad{2867856} \\
+    invoiced & 37 & 1--30 days & 8 · \mad{731676} \\
+    paid & 350 & 31--60 days & 3 · \mad{496616} \\
+    cancelled & 7 & 61--90 / 90+ & 1 · \mad{165169} / 0 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Order-to-cash KPIs on the mock world, 10 December 2026.}
+  \label{tab:kpi}
+\end{table}
+
+A DSO of 66 days against payment terms between 0 and 60 days, and only one item in ten paid on time,
+are consistent with the mock's customer profiles: payment delays are drawn from five days early to 55
+days late, plus noise. The grades separate these profiles cleanly (table~\ref{tab:grades}): grade A
+customers pay 0.7 days early on average and grade D customers 50 days late, and D customers carry
+90\,\% of the overdue amount.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabular}{c r r r r}
+    \toprule
+    \textbf{Grade} & \textbf{Customers} & \textbf{Avg days late} & \textbf{Paid on time} & \textbf{Overdue} \\
+    \midrule
+    A & 3 & $-0.7$ & 68.2\,\% & \mad{0} \\
+    B & 10 & 6.5 & 10.4\,\% & \mad{122106} \\
+    C & 7 & 13.9 & 0.0\,\% & \mad{18584} \\
+    D & 10 & 49.8 & 0.0\,\% & \mad{1252771} \\
+    \bottomrule
+  \end{tabular}
+  \caption{Customer grades on the mock world.}
+  \label{tab:grades}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+        width=\linewidth, height=6.2cm, ybar, bar width=6pt, ymin=0,
+        ylabel={thousand MAD}, symbolic x coords={Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec},
+        xtick=data, tick label style={font=\footnotesize}, ylabel style={font=\footnotesize},
+        legend style={at={(0.5,1.03)}, anchor=south, legend columns=2, draw=none, font=\footnotesize},
+        axis lines*=left, ymajorgrids, grid style={stonel!40}, enlarge x limits=0.05]
+      \addplot[fill=sinvoiced, draw=none] coordinates {(Jan,1655) (Feb,1969) (Mar,1978) (Apr,2330) (May,1549) (Jun,1909) (Jul,1640) (Aug,2611) (Sep,1366) (Oct,2032) (Nov,2223) (Dec,755)};
+      \addplot[fill=spaid, draw=none] coordinates {(Jan,1746) (Feb,2168) (Mar,2120) (Apr,2095) (May,1327) (Jun,2336) (Jul,2404) (Aug,1544) (Sep,1740) (Oct,2251) (Nov,1527) (Dec,621)};
+      \legend{Invoiced (net + tax), Collected}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Invoiced against collected per month, 2026 (December to the 10th), from \code{o2c_monthly}.}
+  \label{fig:monthly}
+\end{figure}
+
+Over 2026 (figure~\ref{fig:monthly}), collection lags invoicing by roughly one to two months, which is
+what a 50-day invoice-to-payment cycle predicts: the invoicing peak of August is collected in
+September--October. All seven data-quality checks pass on the mock world, and the test suite shows that
+they fail when data is corrupted on purpose.
+
+\section{Defects found in this iteration}\label{sec:defects}
+
+Building version 1.1 surfaced two defects in code that the 24 tests of version 1.0 did not catch. Both
+are now fixed, and each is guarded by a check that would have caught it.
+
+\paragraph{The command-line tool crashed on start.} \code{npm run sync}, \code{db:migrate} and
+\code{sap:probe} run TypeScript directly with Node's type stripping, which only removes erasable
+syntax. The \code{ODataError} class used TypeScript parameter properties
+(\code{readonly status} declared in the constructor's parameters), which generate code and are
+therefore rejected: the CLI stopped with the error
+\code{ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX}. Tests did not notice because
+Vitest transpiles fully, and the dashboard and Functions are bundled. The class now declares plain
+fields; the TypeScript option \code{erasableSyntaxOnly} makes the type checker reject such syntax
+anywhere; and CI now runs the migration through the CLI.
+
+\paragraph{The monthly trend shifted months.} The \code{pg} driver turns a SQL \code{date} into a
+JavaScript \code{Date} at local midnight. On a machine in the Africa/Casablanca zone (UTC+1, with a
+clock change around Ramadan), 1 February became 31 January at 23:00 UTC, and the chart, which formats
+in UTC, showed March twice and no February. The view's month is now returned as text
+(\code{YYYY-MM}), and a test asserts that months are unique and consecutive whatever the time zone.
+
+\noindent Both defects share a lesson: they lived at the boundary between the code and its runtime
+(the Node loader, the driver's type parsing), where unit tests that run in a different setting see
+nothing. Running the real entry points in CI, on the real runtime, is what closes that gap
+\autocite{humble2010}.

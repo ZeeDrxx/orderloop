@@ -1,0 +1,81 @@
+\chapter{Restitution}\label{ch:restitution}
+
+\section{Dashboard}
+
+The dashboard is a Next.js~16 application made of React server components: every page queries
+PostgreSQL on the server and sends HTML, with no client-side data fetching and no chart library. It
+migrates the database when it starts and can run a first sync. Table~\ref{tab:pages} lists its
+screens.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{l L}
+    \toprule
+    \textbf{Screen} & \textbf{Content} \\
+    \midrule
+    Overview \code{/} & DSO, open and overdue receivables, on-time delivery; pipeline by stage; invoiced vs collected over 12 months; cycle times with a trend line; ageing; top overdue customers; latest sync per entity; data-quality status \\
+    Orders \code{/orders} & every order with stage and dates; filter by stage or text; CSV export of the filtered list \\
+    Order \code{/orders/[id]} & document flow from order to payment, including cancelled invoices; the order's cycle times \\
+    Customers \code{/customers} & scorecards sorted riskiest first; filter by grade or text; CSV export \\
+    Customer \code{/customers/[id]} & open items with days overdue; order history \\
+    Data quality \code{/quality} & the seven checks; the last 60 sync runs with duration, counts, watermark, error \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Dashboard screens.}
+  \label{tab:pages}
+\end{table}
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\linewidth,trim=0 0 0 0,clip]{figures/dash-overview.png}
+  \caption{Overview screen on the mock world (10 December 2026).}
+  \label{fig:dash-overview}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/dash-order-flow.png}
+  \caption{Document flow of an order whose first invoice was cancelled and re-issued.}
+  \label{fig:dash-flow}
+\end{figure}
+
+The document flow (figure~\ref{fig:dash-flow}) reproduces, outside SAP, what users know from the
+\enquote{display document flow} function of the sales order: every document in the chain with its
+date and status, here colour-coded (open in blue, late in red, cancelled struck through). It is the
+screen to open when a customer disputes an invoice.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/dash-customers.png}
+  \caption{Customer scorecards, riskiest first.}
+  \label{fig:dash-customers}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/dash-quality.png}
+  \caption{Data-quality screen: reconciliation checks and sync history.}
+  \label{fig:dash-quality}
+\end{figure}
+
+\section{CSV exports}
+
+Three routes return CSV following RFC~4180 (fields quoted only when needed, quotes doubled, CRLF line
+ends) with a UTF-8 byte-order mark, so that Excel opens accented names such as \enquote{Négoce} or
+\enquote{Fès} correctly: the orders list with the same filters as the screen, the customer
+scorecards, and the open receivables sorted most overdue first, which is the collections worklist.
+
+\section{Power BI}
+
+Power BI imports the same views through a dedicated read-only login (\code{powerbi/readonly_role.sql}),
+so the report and the dashboard cannot disagree. The repository provides the DAX measures (order
+counts, paid share, cycle times, on-time delivery, open and overdue receivables, DSO, collection ratio,
+a three-month rolling invoiced amount, failing checks) and a page plan: Cash, Flow, Trend, Customers
+and Data health. Refresh is scheduled after the hourly sync.
+
+\section{Triggering a sync}
+
+Besides the hourly timer, a sync can be started from the Functions HTTP trigger (with a function key),
+from the dashboard's \code{POST /api/sync} (with a bearer token of at least 16 characters, compared in
+constant time), or from the command line. The dashboard route answers 502 if any entity failed, with
+the per-entity results in the body.

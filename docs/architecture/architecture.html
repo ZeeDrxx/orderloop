@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OrderLoop · Architecture</title>
+<!--
+  OrderLoop architecture poster, A4 landscape (1123 × 794 CSS px).
+  Boxes are absolutely positioned on the same grid as the SVG arrow layer, so arrows land exactly.
+  Render: see docs/architecture/README.md.
+-->
+<style>
+  @page { size: A4 landscape; margin: 0; }
+  :root {
+    --paper: #F4F2EC; --card: #FFFFFF; --ink: #15171A; --stone: #5B5F66; --stone-l: #A9ACB1; --line: #CFCDC5;
+    --accent: #2456A6; --accent-l: #E3EBF7;
+    --s-ordered: #8A8F98; --s-delivered: #3A8FB7; --s-invoiced: #D08C2E; --s-paid: #2E7D4F; --s-cancelled: #B03A2E;
+    --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+    --sans: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1123px; height: 794px; }
+  body { background: var(--paper); color: var(--ink); font: 10px/1.35 var(--sans); position: relative; overflow: hidden;
+         -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .abs { position: absolute; }
+  .kicker { font: 600 9.5px var(--mono); letter-spacing: .14em; color: var(--accent); text-transform: uppercase; }
+  .sec { font: 600 9.5px var(--mono); letter-spacing: .12em; color: var(--accent); text-transform: uppercase; }
+  h1 { font: 700 30px/1 var(--sans); letter-spacing: -.01em; }
+  .lede { font-size: 11.5px; line-height: 1.45; color: var(--ink); max-width: 820px; }
+
+  .box { position: absolute; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; }
+  .box.hl { border: 1.6px solid var(--accent); box-shadow: 3px 3px 0 var(--accent-l); }
+  .box.soft { background: transparent; border: 1.3px dashed var(--stone-l); }
+  .box.inner { background: #FAFAF7; }
+  .t { font: 700 12px/1.2 var(--sans); display: flex; align-items: center; gap: 7px; }
+  .t small { display: block; font: 400 8.5px var(--mono); color: var(--stone); letter-spacing: 0; margin-top: 1px; }
+  .d { margin-top: 5px; color: var(--ink); }
+  .m { font: 8.6px/1.5 var(--mono); color: var(--ink); }
+  .m b { font-weight: 700; }
+  .muted { color: var(--stone); }
+  ul.m { list-style: none; margin-top: 5px; }
+  ul.m li::before { content: "▸ "; color: var(--accent); }
+  .ico { flex: none; width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; }
+  .ico svg { width: 15px; height: 15px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  .logos { flex: none; display: inline-flex; gap: 4px; align-items: center; }
+  .logos img { width: 26px; height: 26px; object-fit: contain; display: block; }
+  .logos img + img { width: 22px; height: 22px; }
+  img.mini { width: 13px; height: 13px; margin-right: 2px; }
+  .chip { display: inline-block; font: 700 8.5px var(--mono); color: #fff; border-radius: 99px; padding: 2px 8px; }
+  .tag { position: absolute; font: 600 8px var(--mono); color: var(--accent); background: var(--accent-l); border-radius: 4px;
+         padding: 2px 6px; white-space: nowrap; }
+  .layer h3 { font: 700 11.5px var(--sans); }
+  .layer .n { font: 700 8px var(--mono); color: var(--stone); letter-spacing: .08em; }
+
+  .kpi { position: absolute; top: 672px; width: 160px; border-top: 2px solid var(--ink); padding-top: 6px; }
+  .kpi b { display: block; font: 700 21px/1.1 var(--mono); }
+  .kpi span { font: 8.6px var(--mono); color: var(--stone); }
+  footer { position: absolute; left: 36px; right: 36px; top: 760px; border-top: 1px solid var(--line); padding-top: 7px;
+           display: flex; justify-content: space-between; font: 8.6px var(--mono); color: var(--stone); }
+
+  svg.wires { position: absolute; inset: 0; width: 1123px; height: 794px; pointer-events: none; }
+  .wire { fill: none; stroke: var(--ink); stroke-width: 1.3; }
+  .wire.acc { stroke: var(--accent); stroke-width: 1.6; }
+  .wire.dash { stroke-dasharray: 4 3; stroke: var(--stone); }
+</style>
+</head>
+<body>
+
+<!-- ============================================================ header -->
+<div class="abs kicker" style="left:36px;top:30px">Architecture · delivered platform (v1.1)</div>
+<div class="abs kicker" style="right:36px;top:30px">10 / 12 / 2026</div>
+<h1 class="abs" style="left:36px;top:48px">Architecture of OrderLoop</h1>
+<p class="abs lede" style="left:36px;top:86px">
+  Read-only order-to-cash tracking on SAP S/4HANA Cloud: five OData V2 APIs mirrored incrementally into PostgreSQL by an
+  hourly Azure Function, then turned into stages, cash KPIs, customer grades and data checks by plain SQL views.
+</p>
+<div class="abs" style="right:36px;top:52px;display:flex;align-items:center;gap:8px">
+  <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+    <circle cx="17" cy="17" r="12" fill="none" stroke="#15171A" stroke-width="3.2" stroke-dasharray="60 16" transform="rotate(-50 17 17)"/>
+    <path d="M26.5 6.5 l2.2 6.4 -6.6 -1.3z" fill="#2456A6"/>
+    <circle cx="17" cy="17" r="3.4" fill="#2E7D4F"/>
+  </svg>
+  <span style="font:700 19px var(--sans);letter-spacing:-.01em">Order<span style="color:var(--accent)">Loop</span></span>
+</div>
+
+<!-- ============================================================ section labels -->
+<div class="abs sec" style="left:36px;top:134px">01 · Sources</div>
+<div class="abs sec" style="left:276px;top:134px">02 · Ingestion</div>
+<div class="abs sec" style="left:520px;top:134px">03 · Storage &amp; order-to-cash model</div>
+<div class="abs sec" style="left:887px;top:134px">04 · Value</div>
+
+<!-- ============================================================ 01 sources -->
+<div class="box" style="left:36px;top:152px;width:204px;height:178px">
+  <div class="t"><span class="logos"><img src="icons/sap.svg" alt="sap"></span>
+    <div>SAP S/4HANA Cloud<small>OData V2 · read-only</small></div></div>
+  <ul class="m">
+    <li>API_BUSINESS_PARTNER</li>
+    <li>API_SALES_ORDER_SRV</li>
+    <li>API_OUTBOUND_DELIVERY_SRV</li>
+    <li>API_BILLING_DOCUMENT_SRV</li>
+    <li>API_OPLACCTGDOCITEMCUBE_SRV</li>
+  </ul>
+  <p class="d muted" style="font-size:9px">Business Accelerator Hub sandbox (<b>APIKey</b>) or a real tenant (communication user, Basic).</p>
+</div>
+
+<div class="box" style="left:36px;top:346px;width:204px;height:92px">
+  <div class="t"><span class="logos"><img src="icons/nodejs.svg" alt="nodejs"></span>
+    <div>Mock SAP server<small>mock-sap/ · Node</small></div></div>
+  <p class="d" style="font-size:9.2px">Seeded O2C world, ~400 orders over two years, late payers, cancelled invoices. <span class="m">/mock/advance?days=14</span> moves its clock.</p>
+</div>
+
+<div class="box" style="left:36px;top:454px;width:204px;height:60px">
+  <div class="t"><span class="logos"><img src="icons/typescript.svg" alt="typescript"></span>
+    <div>Field probe<small>npm run sap:probe</small></div></div>
+  <p class="d" style="font-size:9px;margin-top:3px">Checks mappings on the live system.</p>
+</div>
+
+<!-- ============================================================ 02 ingestion -->
+<div class="box hl" style="left:276px;top:152px;width:212px;height:362px">
+  <div class="t"><span class="logos"><img src="icons/azure-functions.svg" alt="azure-functions"></span>
+    <div>Azure Functions<small>Flex Consumption · Node 22</small></div></div>
+  <p class="d m"><b>timer</b> hourly (SYNC_SCHEDULE)<br><b>http</b> POST /api/syncNow</p>
+
+  <div class="box inner" style="left:9px;top:76px;width:192px;height:150px">
+    <div class="t" style="font-size:11px"><img class="mini" src="icons/typescript.svg" alt="">Sync engine <small style="display:inline;margin:0">sync.ts</small></div>
+    <ul class="m" style="margin-top:3px">
+      <li><b>incremental</b>: ge watermark</li>
+      <li><b>rolling 400 d</b>: receivables</li>
+      <li><b>idempotent</b>: upsert, dedup</li>
+      <li><b>resumable</b>: page + mark, 1 tx</li>
+      <li><b>clock guard</b>: mark ≤ start</li>
+      <li><b>isolated</b>: fails per entity</li>
+      <li>logged in <b>sync_runs</b></li>
+    </ul>
+  </div>
+  <div class="box inner" style="left:9px;top:232px;width:192px;height:66px">
+    <div class="t" style="font-size:11px"><img class="mini" src="icons/typescript.svg" alt="">OData client <small style="display:inline;margin:0">odata.ts</small></div>
+    <p class="m" style="margin-top:2px">$top/$skip paging, /Date()/<br>retry 429/5xx + Retry-After<br>4xx fails fast</p>
+  </div>
+  <div class="box inner" style="left:9px;top:304px;width:192px;height:48px">
+    <div class="t" style="font-size:11px"><img class="mini" src="icons/typescript.svg" alt="">Mappers <small style="display:inline;margin:0">entities.ts</small></div>
+    <p class="m" style="margin-top:2px">pick(): SAP's alternative names</p>
+  </div>
+</div>
+
+<!-- ============================================================ 03 storage -->
+<div class="box hl" style="left:520px;top:152px;width:332px;height:52px">
+  <div class="t" style="font-size:11px">Stage of every order <small style="display:inline;margin:0">first rule that holds wins</small></div>
+  <div style="margin-top:6px;display:flex;gap:5px;align-items:center;font:8px var(--mono);color:var(--stone)">
+    <span class="chip" style="background:var(--s-ordered)">ordered</span>→
+    <span class="chip" style="background:var(--s-delivered)">delivered</span>→
+    <span class="chip" style="background:var(--s-invoiced)">invoiced</span>→
+    <span class="chip" style="background:var(--s-paid)">paid</span>
+    <span class="chip" style="background:var(--s-cancelled);margin-left:auto">cancelled</span>
+  </div>
+</div>
+
+<div class="box soft" style="left:520px;top:226px;width:332px;height:288px">
+
+  <div class="box layer" style="left:9px;top:10px;width:100px;height:214px">
+    <div class="n">001 · MIRROR</div><h3>Tables</h3>
+    <p class="m" style="margin-top:4px">customers<br>sales_orders<br>deliveries<br>&nbsp;+ links<br>billing_docs<br>&nbsp;+ links<br>receivables</p>
+    <p class="m muted" style="margin-top:6px">sync_state<br>sync_runs</p>
+  </div>
+  <div class="box layer" style="left:115px;top:10px;width:100px;height:214px">
+    <div class="n">002 · O2C</div><h3>Views</h3>
+    <p class="m" style="margin-top:4px"><b>o2c_orders</b><br>stage, dates,<br>cycle times,<br>on-time</p>
+    <p class="m" style="margin-top:4px"><b>o2c_open_<br>receivables</b><br>ageing buckets</p>
+    <p class="m" style="margin-top:4px"><b>o2c_dso</b><br>90-day DSO</p>
+  </div>
+  <div class="box layer hl" style="left:221px;top:10px;width:100px;height:214px">
+    <div class="n">003 · INSIGHTS</div><h3>Views</h3>
+    <p class="m" style="margin-top:4px"><b>o2c_customers</b><br>days late,<br>grade A–D</p>
+    <p class="m" style="margin-top:4px"><b>o2c_monthly</b><br>invoiced vs<br>collected</p>
+    <p class="m" style="margin-top:4px"><b>o2c_data_<br>quality</b><br>7 checks</p>
+  </div>
+  <p class="m muted" style="position:absolute;left:10px;top:232px;width:312px">
+    <span class="logos" style="vertical-align:-6px;margin-right:4px"><img src="icons/postgresql.svg" alt="PostgreSQL" style="width:20px;height:20px"><img src="icons/azure-postgresql.svg" alt="Azure Database for PostgreSQL" style="width:18px;height:18px"></span><b style="color:var(--ink)">PostgreSQL</b> 16 on Azure Flexible Server, 17 locally. SQL migrations, each once, in one
+    transaction. Views keep no state. Read-only role <b>powerbi</b>.
+  </p>
+</div>
+
+<!-- ============================================================ 04 value -->
+<div class="box" style="left:887px;top:152px;width:200px;height:190px">
+  <div class="t"><span class="logos"><img src="icons/nextjs.svg" alt="nextjs"></span>
+    <div>Next.js dashboard<small>Next.js 16 · React 19</small></div></div>
+  <ul class="m">
+    <li><b>Overview</b> DSO, ageing, 12-mo cash</li>
+    <li><b>Orders</b> + document flow</li>
+    <li><b>Customers</b> scorecards A–D</li>
+    <li><b>Data quality</b> + sync history</li>
+    <li><b>CSV</b> orders, customers, worklist</li>
+  </ul>
+  <p class="d muted" style="font-size:9px">Migrates on start; POST /api/sync behind a bearer token (timing-safe check).</p>
+</div>
+
+<div class="box" style="left:887px;top:358px;width:200px;height:84px">
+  <div class="t"><span class="logos"><img src="icons/powerbi.svg" alt="powerbi"></span>
+    <div>Power BI<small>Import · read-only login</small></div></div>
+  <p class="d" style="font-size:9.2px">Same views, so both always agree. Cash, Flow, Trend, Customers, Data health; DAX in repo.</p>
+</div>
+
+<div class="box" style="left:887px;top:458px;width:200px;height:56px">
+  <div class="t"><span class="logos"><img src="icons/excel.svg" alt="excel"></span>
+    <div>CSV for finance<small>collections worklist</small></div></div>
+</div>
+
+<!-- ============================================================ 05 cross-cutting -->
+<div class="abs sec" style="left:36px;top:534px">05 · Cross-cutting</div>
+<div class="box" style="left:36px;top:552px;width:200px;height:96px">
+  <div class="t"><span class="logos"><img src="icons/key-vault.svg" alt="key-vault"><img src="icons/managed-identity.svg" alt="managed-identity"></span><div>Security<small>least privilege</small></div></div>
+  <p class="d" style="font-size:9.2px">Secrets in Key Vault, referenced not copied. Managed identity to storage, shared keys off. Entra auth to App Insights.</p>
+</div>
+<div class="box" style="left:248px;top:552px;width:200px;height:96px">
+  <div class="t"><span class="logos"><img src="icons/app-insights.svg" alt="app-insights"><img src="icons/log-analytics.svg" alt="log-analytics"></span><div>Observability<small>Application Insights</small></div></div>
+  <p class="d" style="font-size:9.2px">Partial failure warns; total failure throws, so an alert catches an expired key. sync_runs + /quality page.</p>
+</div>
+<div class="box" style="left:460px;top:552px;width:200px;height:96px">
+  <div class="t"><span class="logos"><img src="icons/bicep.svg" alt="bicep"><img src="icons/azure.svg" alt="azure"></span><div>Infra as code<small>Bicep · one template</small></div></div>
+  <p class="d" style="font-size:9.2px">Function App, plan, storage, PostgreSQL + firewall, Key Vault + secrets, Log Analytics, App Insights.</p>
+</div>
+<div class="box" style="left:672px;top:552px;width:200px;height:96px">
+  <div class="t"><span class="logos"><img src="icons/github-actions.svg" alt="github-actions"><img src="icons/vitest.svg" alt="vitest"></span><div>CI pipeline<small>GitHub Actions</small></div></div>
+  <p class="d" style="font-size:9.2px">Typecheck, 30 tests against a real PostgreSQL, dashboard and Functions builds, full Docker stack smoke test.</p>
+</div>
+<div class="box" style="left:884px;top:552px;width:203px;height:96px">
+  <div class="t"><span class="logos"><img src="icons/docker.svg" alt="docker"></span><div>Local platform<small>Docker Compose</small></div></div>
+  <p class="d" style="font-size:9.2px">PostgreSQL + mock SAP + dashboard with one command; no SAP account needed.</p>
+</div>
+
+<!-- ============================================================ KPI strip -->
+<div class="kpi" style="left:36px"><b>5</b><span>SAP OData APIs mirrored</span></div>
+<div class="kpi" style="left:212px"><b>≤ 1 page</b><span>re-read after a crash</span></div>
+<div class="kpi" style="left:388px"><b>30</b><span>automated tests, green</span></div>
+<div class="kpi" style="left:564px"><b>7</b><span>reconciliation checks</span></div>
+<div class="kpi" style="left:740px"><b>1 h</b><span>sync schedule (NCRONTAB)</span></div>
+<div class="kpi" style="left:916px;width:171px"><b>0</b><span>writes to SAP</span></div>
+
+<footer>
+  <span>OrderLoop · order-to-cash on SAP S/4HANA · open source, AGPL-3.0 · commercial licence available</span>
+  <span>Zayd Bentalha · github.com/ZeeDrxx/orderloop</span>
+</footer>
+
+<!-- ============================================================ wires (same coordinate grid) -->
+<svg class="wires" viewBox="0 0 1123 794" aria-hidden="true">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#15171A"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#2456A6"/></marker>
+  </defs>
+  <!-- SAP → Functions -->
+  <path class="wire acc" d="M240 240 H274" marker-end="url(#b)"/>
+  <!-- Mock → Functions -->
+  <path class="wire dash" d="M240 392 H274" marker-end="url(#a)"/>
+  <!-- Functions → PostgreSQL -->
+  <path class="wire acc" d="M488 330 H518" marker-end="url(#b)"/>
+  <!-- Stage rule ↓ views -->
+  <path class="wire dash" d="M685 204 V234" marker-end="url(#a)"/>
+  <!-- PostgreSQL → dashboard / Power BI / finance -->
+  <path class="wire" d="M852 300 H866 V246 H885" marker-end="url(#a)"/>
+  <path class="wire" d="M852 330 H870 V400 H885" marker-end="url(#a)"/>
+  <path class="wire" d="M852 360 H862 V486 H885" marker-end="url(#a)"/>
+</svg>
+<span class="tag" style="left:236px;top:221px">OData V2</span>
+<span class="tag" style="left:236px;top:373px;color:var(--stone);background:#E9E7E0">same API</span>
+<span class="tag" style="left:484px;top:311px">upsert</span>
+<span class="tag" style="left:852px;top:281px">SQL</span>
+
+</body>
+</html>

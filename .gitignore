@@ -4,3 +4,20 @@ next-env.d.ts
 *.tsbuildinfo
 .env
 .env.local
+# LaTeX build files (docs/report/latex)
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.out
+*.run.xml
+*.toc
+docs/report/latex/main.log
+docs/report/latex/main.pdf
+
+# LinkedIn post material (local only)
+LinkedIn/

@@ -1,0 +1,20 @@
+\chapter{Conclusion}\label{ch:conclusion}
+
+OrderLoop shows that the order-to-cash picture of an SAP S/4HANA Cloud company can be kept outside
+SAP with a small, reviewable system: five OData reads, a sync engine of about 130 lines, a few hundred
+lines of SQL views, and a dashboard that reads them. The core technical problem, finding changes over
+a REST API without missing any, is solved by three invariants (transactional watermark, inclusive
+day-aligned filters, a watermark capped at the run's start) combined with idempotent upserts, plus a
+bounded re-read for the one entity whose changes cannot be filtered. The measurements on the mock
+world confirm the behaviour: a repeated run changes nothing, and a run a month later reads about 7\%
+of the header documents.
+
+The second idea is to keep business meaning in SQL views. Stages, cycle times, DSO, customer grades
+and reconciliation checks are defined once and read identically by the dashboard, Power BI and the CSV
+exports. Version 1.1 used that structure to add customer scorecards, a cash trend, document flow and
+seven data-quality checks without touching the sync.
+
+The project also taught where tests are blind. Two defects of version 1.0 sat at the boundary between
+code and runtime and passed every unit test; running the real entry points in CI is what now guards
+them. The main open question is not technical: it is how the system behaves on a real company's data,
+and the next step is a pilot that answers it.

@@ -1,0 +1,31 @@
+% OrderLoop: project report.
+% Build: pdfLaTeX + Biber (latexmk -pdf main.tex). See README.md.
+\documentclass[11pt,a4paper]{report}
+\input{preamble}
+
+\begin{document}
+\input{chapters/00-title}
+\pagenumbering{roman}
+\input{chapters/01-abstract}
+\tableofcontents
+\listoffigures
+\listoftables
+\cleardoublepage
+\pagenumbering{arabic}
+
+\input{chapters/02-introduction}
+\input{chapters/03-background}
+\input{chapters/04-requirements}
+\input{chapters/05-architecture}
+\input{chapters/06-ingestion}
+\input{chapters/07-model}
+\input{chapters/08-restitution}
+\input{chapters/09-validation}
+\input{chapters/10-operations}
+\input{chapters/11-limits}
+\input{chapters/12-conclusion}
+
+\printbibliography[heading=bibintoc,title={Bibliography}]
+\appendix
+\input{chapters/13-appendices}
+\end{document}

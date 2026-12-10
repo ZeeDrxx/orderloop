@@ -15,3 +15,11 @@ export function ago(d: Date | string): string {
   const h = Math.round(mins / 60);
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
+
+/** What each customer grade in o2c_customers means (db/migrations/003_insights.sql). */
+export const GRADES = {
+  A: "pays on time",
+  B: "a few days late",
+  C: "regularly late, or 31–60 days overdue",
+  D: "over 30 days late on average, or 90+ days overdue",
+} as const;

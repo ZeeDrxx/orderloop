@@ -1,0 +1,65 @@
+\chapter{Security and operations}\label{ch:operations}
+
+\section{Security}
+
+\paragraph{Read-only by construction.} The OData client issues only GET requests; there is no code
+path that writes to SAP. On a real tenant, the communication arrangement should grant read access to
+the five services only, so that a leaked credential cannot do more than the code does.
+
+\paragraph{Secrets.} The SAP API key and the database URL are stored in Key Vault. The Function App's
+settings contain Key Vault references (\code{@Microsoft.KeyVault(...)}) that the platform resolves with
+the app's managed identity; the values never appear in the template, the settings or the logs. The
+storage account used by the Functions runtime has shared-key access disabled, and the app reaches it
+through its identity. Application Insights ingestion uses Entra ID authentication.
+
+\paragraph{Network.} PostgreSQL accepts connections from Azure services and, optionally, from one
+client IP given at deployment (for migrations and Power BI Desktop). Connections from the app require
+TLS with certificate verification (\code{PGSSLMODE=require}).
+
+\paragraph{Application.} The manual sync endpoint requires a bearer token of at least 16 characters,
+compared with \code{timingSafeEqual} so its content cannot be guessed from response times. Every SQL
+statement that takes user input (search, filters, identifiers) uses bound parameters; table names in
+the upsert builder come from the static entity specs, never from a request. Power BI connects with a
+login that can only \code{SELECT} from the views and tables it needs.
+
+\paragraph{Known gap.} The dashboard has no authentication of its own: it assumes it runs behind one
+(App Service Easy Auth, an identity-aware proxy or a private network). Exposing it directly would
+expose customer and receivable data. This is listed as the first item of future work.
+
+\section{Observability}
+
+Each run of each entity is a row in \code{sync_runs}: trigger, start and end, documents fetched and
+upserted, status and error message. The dashboard shows the latest status per entity on the overview
+and the last 60 runs, with the current watermark, on the data-quality screen. In Azure, the Function
+logs one line per entity; a partial failure is a warning, and a total failure makes the invocation
+fail, which is the signal an Application Insights alert rule should watch: when every entity fails at
+once, the usual cause is an expired API key or a network change, not a bug. Overlapping runs are
+visible too: the timer reports when it fires past due.
+
+\section{Running costs}
+
+Cost was a design constraint rather than an afterthought. The Flex Consumption plan bills executions
+and memory time, and an hourly sync that lasts seconds is a small fraction of a month. PostgreSQL runs
+on the smallest burstable tier, which is ample for this volume. Log Analytics keeps 30 days. No
+component runs or bills while idle except the database server and storage. Exact prices depend on
+region and change over time, so they are not quoted here; the Azure pricing calculator applied to the
+template's SKUs gives the current figure.
+
+\section{Runbook}
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{L L}
+    \toprule
+    \textbf{Symptom} & \textbf{Action} \\
+    \midrule
+    All entities failed, HTTP 401 & renew the SAP API key or communication user password in Key Vault \\
+    One entity failed, HTTP 400 & a field or filter is not supported on this system: run \code{sap:probe}, adjust the mapping \\
+    \code{invoice_without_receivable} failing & check the receivables run; if it is green, the invoice reference field differs on this system \\
+    Need to reload everything & delete the entity's row in \code{sync_state}; the next run is a full load, upserts make it safe \\
+    Schema change & add a numbered migration; it runs once, in a transaction, at the next start \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Operating the connector.}
+  \label{tab:runbook}
+\end{table}

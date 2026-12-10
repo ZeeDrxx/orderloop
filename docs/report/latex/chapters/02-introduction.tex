@@ -1,0 +1,82 @@
+\chapter{Introduction}\label{ch:intro}
+
+\section{Context}
+
+Order-to-cash (O2C) is the chain of steps between a customer's order and the money landing in the
+bank: the order is entered, goods are picked and shipped, an invoice is issued, the invoice becomes
+a receivable in accounting, and the receivable is cleared when the customer pays
+\autocite{magal2011}. For a finance team, the chain is where working capital is won or lost. Every day
+a receivable stays open is a day of financing the customer; the standard summary measure, days sales
+outstanding (DSO), is one of the first figures a controller or a lender looks at
+\autocite{brealey2020}.
+
+SAP S/4HANA records each step in its own document, owned by its own module. Sales orders, outbound
+deliveries and billing documents belong to Sales and Distribution (SD); the receivable and its
+clearing belong to Financial Accounting (FI). SAP links them through the \emph{document flow}, but
+its transactions show one document at a time. Questions that cut across the chain (which orders were
+shipped but not invoiced? which invoices are past due, for which customers, by how much?) end up
+answered with exports and spreadsheets, rebuilt by hand every week.
+
+S/4HANA Cloud exposes each of these documents through an OData V2 API, documented and testable on
+the SAP Business Accelerator Hub \autocite{sap-hub}. That makes a different approach possible: read
+the documents automatically, keep a copy outside SAP, and compute the answers once, in code that can
+be reviewed and tested.
+
+\section{Problem statement}
+
+The question this project answers is practical:
+
+\begin{quote}
+\emph{How can the order-to-cash state of a company running SAP S/4HANA Cloud be kept up to date
+outside SAP, cheaply, without ever writing to SAP, and with figures that finance can trust?}
+\end{quote}
+
+\noindent It breaks down into four technical problems:
+\begin{enumerate}
+  \item \textbf{Change capture over a REST API.} SAP Cloud offers no access to the database log. Changes
+        have to be found by querying the APIs, on fields whose type and precision differ from one
+        API to the next, and on one entity (the receivable) whose payment does not move any
+        timestamp that can be filtered on.
+  \item \textbf{Reliability.} A sync that runs every hour for months will meet rate limits, network
+        errors, expired credentials and crashes in the middle of a page. None of these may duplicate
+        data or skip a change.
+  \item \textbf{Business semantics.} \enquote{Paid} must mean the same thing on the dashboard, in Power
+        BI and in an export, including the corner cases: a cancelled invoice and its re-issue, a
+        rejected order, a receivable paid in part.
+  \item \textbf{Trust.} A mirror can drift from its source silently, through a renamed field or a
+        failed entity. The system has to notice.
+\end{enumerate}
+
+\section{Objectives}
+
+\begin{enumerate}[label=O\arabic*.]
+  \item Mirror the five O2C documents from SAP's OData APIs into PostgreSQL, strictly read-only.
+  \item Sync incrementally, and stay correct when a run is repeated, interrupted or partially fails.
+  \item Define stages and finance KPIs once, in SQL, so that every consumer reads the same numbers.
+  \item Make the state of the data visible: sync history, freshness, reconciliation checks.
+  \item Deploy on Azure with infrastructure as code and no secret in configuration.
+  \item Make the whole system runnable and testable without an SAP account.
+\end{enumerate}
+
+\section{Contributions of this version}
+
+Version 1.0 delivered objectives O1--O3, O5 and O6. This version (1.1) adds:
+\begin{itemize}
+  \item a second layer of views: customer payment scorecards with an A--D grade, a monthly trend of
+        invoiced against collected cash, and seven reconciliation checks (O4);
+  \item four dashboard screens (SAP-style document flow per order, customer list and detail, data
+        quality with sync history) and three CSV exports;
+  \item fixes for two defects found while building it: a command-line crash under Node's type
+        stripping, and a month shift in the trend caused by time-zone handling (section~\ref{sec:defects});
+  \item an architecture poster and this report.
+\end{itemize}
+
+\section{Outline}
+
+Chapter~\ref{ch:background} reviews the O2C process in SAP, the OData protocol and the main ways to
+capture changes from a source system. Chapter~\ref{ch:requirements} states the requirements.
+Chapter~\ref{ch:architecture} presents the architecture and the choices behind it.
+Chapters~\ref{ch:ingestion} and~\ref{ch:model} detail the synchronisation and the order-to-cash model.
+Chapter~\ref{ch:restitution} covers the dashboard, Power BI and exports. Chapter~\ref{ch:validation}
+reports tests, measurements and the defects found. Chapter~\ref{ch:operations} deals with security
+and operations, and chapter~\ref{ch:limits} with limits and future work.

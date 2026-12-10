@@ -1,0 +1,105 @@
+\chapter{Background}\label{ch:background}
+
+\section{The order-to-cash process in SAP}
+
+Figure~\ref{fig:o2c} shows the documents OrderLoop reads and how SAP chains them. Each arrow is a
+reference stored in the follow-on document: a delivery item points to its sales order item, an
+invoice item to its delivery (and sales order), and the FI line item created at invoice posting
+carries the invoice number as its reference. Clearing, the step that records payment, does not create
+a new document of interest here: it stamps a clearing date and a clearing document on the open item.
+
+\begin{figure}[ht]
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[font=\footnotesize,
+      doc/.style={draw=ink, rounded corners=3pt, fill=white, align=center, minimum width=3.6cm, minimum height=13mm, inner sep=3pt},
+      arr/.style={-{Stealth[length=2mm]}, draw=stone, line width=0.7pt}]
+    \node[doc] (bp) at (0,0) {\textbf{Business partner}\\\scriptsize \code{A_BusinessPartner}\\\scriptsize customer role};
+    \node[doc, draw=sordered, line width=1pt] (so) at (4.4,0) {\textbf{Sales order}\\\scriptsize \code{A_SalesOrder}\\\scriptsize SD · VA01};
+    \node[doc, draw=sdelivered, line width=1pt] (dl) at (8.8,0) {\textbf{Outbound delivery}\\\scriptsize \code{A_OutbDeliveryHeader}\\\scriptsize goods issue};
+    \node[doc, draw=sinvoiced, line width=1pt] (bd) at (13.2,0) {\textbf{Billing document}\\\scriptsize \code{A_BillingDocument}\\\scriptsize invoice F2};
+    \node[doc, draw=spaid, line width=1pt] (ar) at (17.6,0) {\textbf{Receivable}\\\scriptsize \code{A_OperationalAcctg}\\\scriptsize\code{DocItemCube}\\\scriptsize FI · account type D};
+    \draw[arr] (bp) -- node[above,font=\scriptsize]{sold-to} (so);
+    \draw[arr] (so) -- node[above,font=\scriptsize]{reference} (dl);
+    \draw[arr] (dl) -- node[above,font=\scriptsize]{reference} (bd);
+    \draw[arr] (bd) -- node[above,font=\scriptsize]{posting} (ar);
+    \draw[arr, dashed] (ar.south) -- ++(0,-0.6) node[below,font=\scriptsize, align=center]{clearing date set\\= paid};
+    \draw[arr, dashed] (bd.south) -- ++(0,-0.6) node[below,font=\scriptsize, align=center]{may be cancelled\\and re-issued};
+    \node[font=\scriptsize\ttfamily, text=stone] at (6.6,1.5) {Sales and Distribution (SD)};
+    \node[font=\scriptsize\ttfamily, text=stone] at (17.6,1.5) {Financial Accounting (FI)};
+  \end{tikzpicture}}
+  \caption{The order-to-cash documents in SAP S/4HANA and the OData entity sets that expose them.}
+  \label{fig:o2c}
+\end{figure}
+
+Two features of this chain matter for everything that follows. First, documents are not immutable:
+an order changes status, a delivery gets its goods issue date days after it is created, an invoice
+can be cancelled, and a receivable gets cleared. A copy that only appends new documents would be
+wrong within a day. Second, the chain is many-to-many in general (one order, several partial
+deliveries; one invoice, several orders), so the links have to be stored as separate tables rather
+than as columns.
+
+\section{OData V2}
+
+OData is a REST protocol for querying entity sets over HTTP with a fixed URL grammar
+\autocite{odata-v2,fielding2000}. The options OrderLoop relies on are \code{$filter} (comparisons such
+as \code{LastChangeDateTime ge datetimeoffset'2026-11-17T00:00:00Z'}), \code{$orderby},
+\code{$top}/\code{$skip} for paging, and \code{$expand} to fetch child items (delivery and invoice
+items) in the same request. SAP's V2 services have a few well-known quirks: dates are serialised as
+\code{/Date(1700000000000)/} strings, decimals as strings, and a navigation property that is not
+expanded comes back as a \code{__deferred} link rather than as data. Edm.DateTime fields such as
+\code{LastChangeDate} carry a day, not a time, which has consequences for incremental reads
+(section~\ref{sec:watermark}).
+
+\section{Capturing changes from a source system}
+
+Moving changed data out of an operational system is a classic problem of data integration
+\autocite{vassiliadis2009,kimball2013}. Three families of techniques exist:
+\begin{description}
+  \item[Log-based capture] reads the database's transaction log (Debezium on a PostgreSQL WAL, for
+        example). It sees every change, including deletes, with low latency, but needs access to the
+        log, which a SaaS ERP does not give.
+  \item[Query-based capture] polls the source for rows whose change timestamp is above a stored
+        \emph{watermark}. It works over any API that can filter on such a field, at the price of
+        polling latency and blindness to changes that do not move the timestamp, and to hard deletes.
+  \item[Snapshot comparison] re-reads everything and diffs it. It is always correct and always
+        expensive.
+\end{description}
+SAP offers a fourth route, event notifications through SAP Event Mesh, but events carry keys, not
+documents, so they still need a read through the API, and they require configuration in the tenant.
+OrderLoop uses query-based capture for the four entities that have a usable change field, and a
+bounded snapshot (a rolling window) for receivables, which do not (chapter~\ref{ch:ingestion}).
+
+Whatever the technique, a sync that runs unattended must be \emph{idempotent}: applying the same
+batch twice must leave the target as if it had been applied once \autocite{helland2012}. It is the
+property that turns \enquote{at least once} delivery, the only kind an HTTP poller can promise, into
+an exactly-once result. In a relational target, an upsert (\code{INSERT ... ON CONFLICT DO UPDATE} in
+PostgreSQL \autocite{pg-docs}) gives it per row, and a transaction gives it per batch
+\autocite{gray1992}.
+
+\section{Order-to-cash metrics}
+
+\begin{description}
+  \item[Cycle times] measure each hop: order to goods issue, goods issue to invoice, invoice to
+        clearing. Their sum is the order-to-cash cycle.
+  \item[On-time delivery] is the share of delivered orders whose goods issue happened no later than
+        the requested delivery date.
+  \item[Receivables ageing] sorts open items by days past their net due date into buckets
+        (not due, 1--30, 31--60, 61--90, 90+), the standard view for collections.
+  \item[DSO] relates open receivables to sales. Over a period of $D$ days,
+        \begin{equation}
+          \mathrm{DSO} = \frac{\text{open receivables}}{\text{credit sales over the last } D \text{ days}} \times D .
+          \label{eq:dso}
+        \end{equation}
+        A DSO of 60 with 30-day payment terms means customers pay, on average, a month late
+        \autocite{brealey2020}.
+\end{description}
+
+\section{Data quality}
+
+Data quality is usually broken into dimensions such as accuracy, completeness, consistency and
+timeliness \autocite{wang1996,batini2006}. For a mirror, the most useful dimensions are those that can
+be checked mechanically against the source's own rules: \emph{consistency} between documents that
+must agree (an invoice and its receivable), \emph{completeness} of the chain (every live invoice has
+a receivable), and \emph{timeliness} (when was each entity last synced). OrderLoop's checks
+(section~\ref{sec:dq}) are of this kind.

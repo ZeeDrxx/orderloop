@@ -37,3 +37,31 @@ tr:last-child td { border-bottom: 0; }
 form.filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 input, select, button { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); }
 button { background: var(--accent); color: #fff; border: 0; cursor: pointer; }
+h2 a.muted, h2 .muted { font-weight: 400; margin-left: 6px; }
+td.wrap { white-space: normal; min-width: 220px; }
+code { font: 12.5px ui-monospace, "Cascadia Mono", Menlo, monospace; }
+a.button-link { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+
+/* customer grades */
+.grade { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; font-size: 12px; color: #fff; vertical-align: 2px; }
+.grade.gA { background: var(--ok); } .grade.gB { background: var(--s-delivered); } .grade.gC { background: var(--warn); } .grade.gD { background: var(--bad); }
+h1 .grade, h1 .pill { vertical-align: 5px; margin-left: 6px; }
+
+/* charts */
+.chart { margin: 0; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart .axis { stroke: var(--line); }
+.chart .tick { fill: var(--muted); font-size: 11px; }
+.chart .s-invoiced { fill: var(--s-invoiced); } .chart .s-paid { fill: var(--s-paid); }
+.chart .legend span { display: inline-flex; align-items: center; }
+.spark { width: 120px; height: 30px; margin-top: 4px; }
+.spark path { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+
+/* document flow */
+ol.flow { list-style: none; margin: 0; padding: 0 0 0 4px; }
+ol.flow li { display: flex; gap: 12px; align-items: flex-start; position: relative; padding: 0 0 18px; }
+ol.flow li:not(:last-child)::before { content: ""; position: absolute; left: 19px; top: 30px; bottom: 2px; width: 2px; background: var(--line); }
+ol.flow .doc { flex: none; width: 40px; height: 28px; border-radius: 7px; display: grid; place-items: center; font-size: 11px; font-weight: 700;
+               color: #fff; background: var(--s-paid); letter-spacing: .04em; }
+ol.flow li.open .doc { background: var(--s-delivered); } ol.flow li.late .doc { background: var(--bad); }
+ol.flow li.cancelled .doc { background: var(--s-ordered); } ol.flow li.cancelled strong { text-decoration: line-through; }

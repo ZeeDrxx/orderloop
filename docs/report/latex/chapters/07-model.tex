@@ -1,0 +1,130 @@
+\chapter{The order-to-cash model}\label{ch:model}
+
+All business logic lives in two migrations of SQL views: \code{002_o2c_views.sql} for the core
+order-to-cash model and \code{003_insights.sql} for the layer added in this version.
+Table~\ref{tab:views} summarises them.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{l l L}
+    \toprule
+    \textbf{View} & \textbf{Grain} & \textbf{Content} \\
+    \midrule
+    \code{o2c_orders} & sales order & stage; delivered, invoiced, paid dates; cycle times; on-time flag \\
+    \code{o2c_open_receivables} & open line item & days overdue, ageing bucket, customer name \\
+    \code{o2c_dso} & currency & open receivables, invoiced over 90 days, DSO \\
+    \midrule
+    \code{o2c_customers} & customer & orders, value, average days late, share paid on time, open and overdue amounts, grade \\
+    \code{o2c_monthly} & month, currency & orders, invoiced, collected, average days to pay, on-time rate \\
+    \code{o2c_data_quality} & rule & severity, description, failing count, up to five sample keys \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Views of the order-to-cash model (002 above the rule, 003 below).}
+  \label{tab:views}
+\end{table}
+
+\section{Stage of an order}
+
+Each order gets exactly one stage, from the first rule that holds:
+
+\begin{center}\small
+\begin{tabular}{l l}
+  \toprule
+  \textbf{Stage} & \textbf{Rule} \\
+  \midrule
+  \textcolor{scancelled}{\textbf{cancelled}} & the order is fully rejected (\code{OverallSDDocumentRejectionSts = 'C'}) \\
+  \textcolor{spaid}{\textbf{paid}} & every receivable of the order's live invoices is cleared \\
+  \textcolor{sinvoiced}{\textbf{invoiced}} & at least one non-cancelled billing document \\
+  \textcolor{sdelivered}{\textbf{delivered}} & goods issue posted on a delivery \\
+  \textcolor{sordered}{\textbf{ordered}} & none of the above \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The \enquote{paid} rule is the delicate one. An order is paid when \emph{all} receivables of its
+\emph{live} invoices are cleared: an order with two invoices, one paid, is still invoiced; an order
+whose first invoice was cancelled and re-issued is judged on the re-issue only, so the cancelled
+document neither blocks nor fakes payment. In SQL:
+
+\begin{lstlisting}[language=SQLx]
+paid AS (
+  SELECT i.sales_order,
+         CASE WHEN count(r.*) > 0 AND bool_and(r.clearing_date IS NOT NULL)
+              THEN max(r.clearing_date) END AS paid_on,
+         min(r.net_due_date) FILTER (WHERE r.clearing_date IS NULL) AS open_due_date
+  FROM invoiced i                       -- live (non-cancelled) invoices per order
+  JOIN receivables r ON r.billing_document = ANY (i.invoices)
+  GROUP BY i.sales_order)
+\end{lstlisting}
+
+\section{Cash metrics}
+
+Cycle times are differences between the first goods issue, the first live invoice and the payment
+date, in days with one decimal. On-time delivery compares the goods issue date with the requested
+delivery date, at day level. Ageing uses the net due date against the database's current date. DSO
+follows equation~\eqref{eq:dso} with $D = 90$, gross invoiced amounts (net plus tax, since the
+receivable includes tax) and one figure per currency: adding amounts in different currencies without
+a rate table would be meaningless.
+
+\section{Customer payment behaviour}
+
+For each cleared receivable, lateness is the number of days between its net due date and its clearing
+date (negative when paid early). \code{o2c_customers} averages it per customer, computes the share of
+items paid on or before the due date, and adds the customer's current open and overdue amounts. The
+grade combines habit and present exposure:
+
+\begin{center}\small
+\begin{tabular}{c l}
+  \toprule
+  \textbf{Grade} & \textbf{Condition (first that holds)} \\
+  \midrule
+  D & oldest overdue item over 90 days, or over 30 days late on average \\
+  C & oldest overdue item over 60 days, or over 10 days late on average \\
+  B & oldest overdue item over 30 days, or over 2 days late on average \\
+  A & otherwise \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The thresholds follow the ageing buckets, so a grade can be explained with the same words a
+collections team already uses. They are deliberately simple: a scorecard that a credit controller can
+recompute by hand is easier to act on than a model score (chapter~\ref{ch:limits} discusses a
+predictive alternative).
+
+\section{Monthly trend}
+
+\code{o2c_monthly} aggregates, per calendar month and currency, the orders created (excluding
+rejected ones), the gross amount invoiced on live invoices, the amount collected (receivables cleared
+that month), the average days to pay of orders paid that month and the on-time rate of orders
+delivered that month. Invoiced against collected is the simplest picture of whether receivables are
+building up: a run of months where invoicing outpaces collection shows up as a rising DSO a quarter
+later.
+
+\section{Reconciliation checks}\label{sec:dq}
+
+\code{o2c_data_quality} runs seven rules over the mirror (table~\ref{tab:dq}). Each returns the number
+of failing documents and up to five keys to start an investigation. Errors are states that the O2C
+process should never produce; warnings are states that can be legitimate but deserve a look.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{l l L}
+    \toprule
+    \textbf{Rule} & \textbf{Severity} & \textbf{Typical cause when it fails} \\
+    \midrule
+    \code{invoice_without_receivable} & error & receivables entity failed to sync, or the reference field mapping does not match this system \\
+    \code{amount_mismatch} & error & receivable amount differs from invoice net + tax: partial posting, currency mapping error \\
+    \code{open_receivable_on_cancelled_invoice} & error & cancellation not posted in FI \\
+    \code{receivable_without_invoice} & warning & invoice outside the synced range, or a manual FI posting \\
+    \code{order_unknown_customer} & warning & customer entity lagging behind orders \\
+    \code{invoiced_before_delivery} & warning & billing before goods issue (possible for services) \\
+    \code{delivery_without_order} & warning & items without a sales-order reference \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Reconciliation checks in \code{o2c_data_quality}.}
+  \label{tab:dq}
+\end{table}
+
+The first rule waits three days before flagging an invoice, so that an invoice created between two
+runs is not reported as an error. The checks use only the mirrored data; they catch drift between
+documents and mapping problems, not errors that SAP itself contains consistently in all documents.

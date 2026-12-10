@@ -1,0 +1,30 @@
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+
+In SAP S/4HANA, the life of a customer order is spread over five kinds of documents kept by two
+modules: the sales order, the outbound delivery and the invoice in Sales and Distribution, the
+receivable and its clearing in Financial Accounting, and the business partner behind all of them.
+Answering simple questions (is this order paid? how long does cash take to come in? who is overdue?)
+means joining these documents, which ERP screens do one at a time.
+
+OrderLoop is a small, read-only data platform built for those questions. An Azure Function reads the
+five documents hourly from SAP's public OData V2 APIs and mirrors them into PostgreSQL. The sync is
+incremental (a watermark per entity), idempotent (upserts), resumable (each page and its watermark
+commit together) and isolated (one failing entity does not stop the others). A layer of plain SQL
+views derives the stage of every order, cycle times, on-time delivery, receivables ageing and days
+sales outstanding (DSO); a second layer, added in this version, grades customers by payment behaviour,
+tracks invoiced against collected cash per month, and runs seven reconciliation checks between the
+documents. A Next.js dashboard, Power BI and CSV exports all read the same views.
+
+The system is validated against a deterministic mock of the SAP APIs that serves two years of
+order-to-cash history. On it, a first full load of about 1\,600 documents takes 1.9~s (median of
+five runs), an incremental run 30 simulated days later fetches 83 changed header documents out of
+1\,247 plus the receivables window, and every dashboard query answers in about 20~ms. Thirty
+automated tests, run in continuous integration against a real PostgreSQL, cover the OData client, the
+sync, the views and the Functions handler. Building this version also uncovered and fixed two defects
+that the previous test suite missed. The report closes with the limits of the approach (header-level
+amounts, one currency per KPI, no validation yet on a production tenant) and the work they call for.
+
+\vspace{1em}
+\noindent\textbf{Keywords:} order-to-cash, SAP S/4HANA, OData, incremental synchronisation,
+change data capture, PostgreSQL, days sales outstanding, data quality, Azure Functions.

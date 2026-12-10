@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Order-to-cash tracker on top of SAP S/4HANA Cloud OData APIs: incremental sync, O2C status and receivables, Next.js dashboard, Azure Functions scheduler, Power BI views.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "next dev",

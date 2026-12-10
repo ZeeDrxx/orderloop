@@ -20,9 +20,15 @@ export type ODataConfig = {
 
 export type ODataRecord = Record<string, unknown>;
 
+// Plain fields, not parameter properties: the CLI runs this file with Node's type stripping, which only
+// accepts erasable TypeScript syntax (tsconfig: erasableSyntaxOnly).
 export class ODataError extends Error {
-  constructor(message: string, readonly status?: number, readonly url?: string) {
+  readonly status?: number;
+  readonly url?: string;
+  constructor(message: string, status?: number, url?: string) {
     super(message);
+    this.status = status;
+    this.url = url;
   }
 }
 

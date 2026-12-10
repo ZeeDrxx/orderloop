@@ -1,0 +1,72 @@
+\chapter{Requirements}\label{ch:requirements}
+
+\section{Users and questions}
+
+The primary user is a finance team: a credit controller who chases late payers, and a controller who
+reports cash figures. A secondary user is the person who runs the connector and has to know when it
+breaks. Table~\ref{tab:questions} lists the questions the system must answer and where it answers them.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{L l}
+    \toprule
+    \textbf{Question} & \textbf{Answered by} \\
+    \midrule
+    Where is each order: delivered, invoiced, paid? & \code{o2c_orders}, Orders page, document flow \\
+    How long does cash take to come in? & DSO, cycle times, monthly trend \\
+    Who is overdue, and by how much? & ageing, \enquote{Who to call}, receivables CSV \\
+    Which customers pay late as a habit? & \code{o2c_customers}, grades A--D \\
+    Can these numbers be trusted today? & sync history, \code{o2c_data_quality} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Finance questions and the part of the system that answers each.}
+  \label{tab:questions}
+\end{table}
+
+\section{Functional requirements}
+
+\begin{enumerate}[label=F\arabic*.]
+  \item Read customers, sales orders, outbound deliveries (with items), billing documents (with items)
+        and customer line items from the five SAP OData APIs.
+  \item Store them in relational tables, with the order--delivery and order--invoice links.
+  \item Run on a schedule (hourly) and on demand.
+  \item Derive one stage per order, the four O2C metrics, customer scorecards and a monthly trend.
+  \item Show them on a web dashboard, export them as CSV, and expose them to Power BI.
+  \item Check the consistency of the mirrored documents and show the result.
+  \item Report what each sync run did: counts, duration, status, error.
+\end{enumerate}
+
+\section{Non-functional requirements}
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{l L L}
+    \toprule
+    \textbf{Quality} & \textbf{Requirement} & \textbf{How it is met} \\
+    \midrule
+    Safety & Never write to SAP. & Only HTTP GET; no write endpoint in the client. \\
+    Correctness & Re-running or resuming a sync changes nothing. & Upserts; page and watermark in one transaction. \\
+    Completeness & No change is skipped between runs. & Watermark re-read at day granularity; clock guard; rolling window. \\
+    Resilience & Transient errors are retried; one entity's failure is contained. & Backoff on 429/5xx; per-entity try/catch. \\
+    Security & No secret in code or app settings. & Key Vault references; managed identity. \\
+    Cost & Pay only for actual runs. & Functions Flex Consumption; burstable PostgreSQL. \\
+    Portability & Runs locally without SAP. & Docker Compose with a mock OData server. \\
+    Testability & Core logic tested in CI against a real database. & Vitest + PostgreSQL service container. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Non-functional requirements.}
+  \label{tab:nfr}
+\end{table}
+
+\section{Constraints}
+
+\begin{itemize}
+  \item \textbf{No SAP tenant.} The project has access to the SAP Business Accelerator Hub sandbox only:
+        read-only, shared between all users, with data that SAP controls and that does not form a
+        coherent O2C history. Most validation therefore runs against a mock that does
+        (section~\ref{sec:mock}).
+  \item \textbf{Field names vary.} The same fact appears under different names across API versions
+        (for example the invoice reference on a line item). The mapping has to tolerate this.
+  \item \textbf{Solo project, small budget.} Every component must be free or pay-per-use, and the
+        whole system must stay small enough for one person to understand and operate.
+\end{itemize}

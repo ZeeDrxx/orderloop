@@ -1,0 +1,39 @@
+\begin{titlepage}
+  \thispagestyle{empty}
+  \begin{tikzpicture}[remember picture,overlay]
+    \fill[paper] (current page.south west) rectangle (current page.north east);
+    \fill[accent] ([xshift=2.4cm,yshift=-2.2cm]current page.north west) rectangle ++(1.2cm,0.18cm);
+    % the OrderLoop mark: an open loop with an arrow head and a paid-green centre
+    \begin{scope}[shift={([xshift=-4.2cm,yshift=-4.4cm]current page.north east)}]
+      \draw[ink, line width=5pt] (0,0) ++(130:1.1) arc[start angle=130, end angle=-170, radius=1.1];
+      \fill[accent] (0.62,1.02) -- (1.05,0.55) -- (0.42,0.42) -- cycle;
+      \fill[spaid] (0,0) circle (0.3);
+    \end{scope}
+  \end{tikzpicture}
+  \vspace*{1.6cm}
+  {\small\ttfamily\color{accent} EMSI CASABLANCA · DATA SCIENCE \& ARTIFICIAL INTELLIGENCE\par}
+  \vspace{2mm}
+  {\small\ttfamily\color{stone} PROJECT REPORT · DATA INTEGRATION FOR SAP FINANCE\par}
+
+  \vspace{3.2cm}
+  {\fontsize{40}{44}\selectfont\bfseries Order\textcolor{accent}{Loop}\par}
+  \vspace{6mm}
+  {\Large Order-to-cash tracking on SAP S/4HANA Cloud\par}
+  \vspace{12mm}
+  {\large An incremental, read-only connector that mirrors sales orders, deliveries, invoices,
+  receivables and customers from SAP's OData APIs into PostgreSQL, and turns them into the figures
+  finance asks for every week: where each order stands, how fast cash comes in, who is late, and
+  whether the numbers can be trusted.\par}
+
+  \vfill
+  \renewcommand{\arraystretch}{1.5}
+  \begin{tabular}{@{}ll}
+    \textbf{Author} & Zayd Bentalha (solo project) \\
+    \textbf{Repository} & \code{github.com/ZeeDrxx/orderloop}, GNU AGPL v3, commercial licence available \\
+    \textbf{Version} & 1.1, December 2026 \\
+    \textbf{Academic year} & 2026--2027
+  \end{tabular}
+
+  \vspace{1.2cm}
+  {\small\color{stone} Project report · December 2026\par}
+\end{titlepage}

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { getPool } from "@/core/db.ts";
 import { orders, STAGES } from "@/core/o2c.ts";
@@ -23,6 +24,7 @@ export default async function Orders({ searchParams }: { searchParams: Promise<{
         </select>
         <input name="q" defaultValue={q} placeholder="Order number or customer" aria-label="Search" />
         <button type="submit">Filter</button>
+        <a className="button-link" href={`/api/export/orders?${new URLSearchParams({ ...(stage && { stage }), ...(q && { q }) })}`}>Export CSV</a>
       </form>
       <div className="table-wrap">
         <table>
@@ -37,8 +39,8 @@ export default async function Orders({ searchParams }: { searchParams: Promise<{
               const overdue = r.stage === "invoiced" && r.open_due_date && new Date(r.open_due_date) < new Date();
               return (
                 <tr key={r.sales_order}>
-                  <td>{r.sales_order}</td>
-                  <td>{r.customer_name ?? r.sold_to}</td>
+                  <td><Link href={`/orders/${encodeURIComponent(r.sales_order)}`}>{r.sales_order}</Link></td>
+                  <td>{r.sold_to ? <Link href={`/customers/${encodeURIComponent(r.sold_to)}`}>{r.customer_name ?? r.sold_to}</Link> : "–"}</td>
                   <td>{day(r.created_on)}</td>
                   <td className="num">{money(r.net_amount, r.currency ?? "MAD")}</td>
                   <td><span className={`pill ${r.stage}`}>{r.stage}</span></td>

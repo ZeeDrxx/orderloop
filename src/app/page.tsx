@@ -1,8 +1,9 @@
 import Link from "next/link";
 
 import { getPool } from "@/core/db.ts";
-import { overview, STAGES } from "@/core/o2c.ts";
+import { dataQuality, monthly, overview, STAGES } from "@/core/o2c.ts";
 
+import { CashChart, Sparkline } from "./charts";
 import { ago, money } from "./format";
 
 export const dynamic = "force-dynamic";
@@ -10,8 +11,11 @@ export const dynamic = "force-dynamic";
 const BUCKETS = ["not due", "1-30", "31-60", "61-90", "90+"];
 
 export default async function Overview() {
-  const o = await overview(getPool());
+  const db = getPool();
+  const [o, quality] = await Promise.all([overview(db), dataQuality(db)]);
   const currency = o.stages[0]?.currency ?? o.dso[0]?.currency ?? "MAD";
+  const months = await monthly(db, currency, 12);
+  const failingChecks = quality.filter((q) => q.failing > 0);
   const stages = STAGES.map((s) => o.stages.find((x) => x.stage === s && x.currency === currency) ?? { stage: s, orders: 0, amount: "0" });
   const totalOrders = stages.reduce((n, s) => n + s.orders, 0);
   const dso = o.dso.find((x) => x.currency === currency);
@@ -35,6 +39,11 @@ export default async function Overview() {
       <p className="muted">
         Last sync {lastSync ? ago(lastSync) : "never"}
         {failed.length > 0 && <span className="bad"> · {failed.map((f) => f.entity).join(", ")} failed: {failed[0].error}</span>}
+        {" · "}
+        <Link href="/quality" className={failingChecks.length ? "warn" : "ok"}>
+          {failingChecks.length ? `${failingChecks.length} data-quality check${failingChecks.length > 1 ? "s" : ""} failing` : "all data-quality checks pass"}
+        </Link>
+        {" · "}<a href="/api/export/orders">Export orders (CSV)</a>
       </p>
 
       <div className="grid">
@@ -60,11 +69,20 @@ export default async function Overview() {
         </div>
       </div>
 
+      <h2>Cash in, last 12 months</h2>
+      <div className="card">
+        <CashChart months={months} currency={currency} />
+      </div>
+
       <h2>Cycle time, last 180 days (average days)</h2>
       <div className="grid">
         <div className="card"><div className="muted">Order → delivery</div><div className="big">{o.cycle?.days_to_deliver ?? "–"}</div></div>
         <div className="card"><div className="muted">Delivery → invoice</div><div className="big">{o.cycle?.days_to_invoice ?? "–"}</div></div>
-        <div className="card"><div className="muted">Invoice → payment</div><div className="big">{o.cycle?.days_to_pay ?? "–"}</div></div>
+        <div className="card">
+          <div className="muted">Invoice → payment</div>
+          <div className="big">{o.cycle?.days_to_pay ?? "–"}</div>
+          <Sparkline values={months.map((m) => (m.avg_days_to_pay === null ? null : Number(m.avg_days_to_pay)))} label="Average days to pay, by month" />
+        </div>
       </div>
 
       <h2>Receivables ageing</h2>
@@ -85,14 +103,14 @@ export default async function Overview() {
 
       {o.overdue.length > 0 && (
         <>
-          <h2>Who to call</h2>
+          <h2>Who to call <a href="/api/export/receivables" className="muted">open items CSV →</a></h2>
           <div className="table-wrap">
             <table>
               <thead><tr><th>Customer</th><th className="num">Overdue</th><th className="num">Oldest (days)</th></tr></thead>
               <tbody>
                 {o.overdue.map((c) => (
                   <tr key={`${c.customer}-${c.currency}`}>
-                    <td><Link href={`/orders?q=${encodeURIComponent(c.customer_name ?? c.customer ?? "")}`}>{c.customer_name ?? c.customer}</Link></td>
+                    <td>{c.customer ? <Link href={`/customers/${encodeURIComponent(c.customer)}`}>{c.customer_name ?? c.customer}</Link> : "–"}</td>
                     <td className="num bad">{money(c.amount, c.currency)}</td>
                     <td className="num">{c.max_days}</td>
                   </tr>
@@ -103,7 +121,7 @@ export default async function Overview() {
         </>
       )}
 
-      <h2>Sync</h2>
+      <h2>Sync <Link href="/quality" className="muted">history →</Link></h2>
       <div className="table-wrap">
         <table>
           <thead><tr><th>Entity</th><th>Status</th><th>When</th><th className="num">Fetched</th><th className="num">Upserted</th></tr></thead>

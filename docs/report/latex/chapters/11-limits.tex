@@ -1,0 +1,42 @@
+\chapter{Limits and future work}\label{ch:limits}
+
+\section{Limits}
+
+\begin{description}
+  \item[No validation on a production tenant.] The sync has run against the public sandbox and against
+        the mock, not against a company's live S/4HANA system. Field availability, volumes and
+        authorisation behaviour on a real tenant remain to be confirmed; the probe exists to make that
+        first contact safe.
+  \item[Header-level amounts.] Orders and invoices are mirrored at header level. Partial deliveries
+        and partial invoicing are handled for stages (any delivery, any live invoice) but cycle times
+        use the first event, and amounts are not split by item.
+  \item[Partial payments.] A receivable is open or cleared. Partial payments, which SAP records as
+        residual items, are not modelled: the order stays \enquote{invoiced} until the last item clears.
+  \item[One currency per figure.] KPIs are computed per currency; there is no conversion to a group
+        currency.
+  \item[Polling latency and window.] Data is at most an hour old, and a receivable posted more than
+        400 days ago and cleared afterwards is only seen by a full reload.
+  \item[Views at query time.] Every page recomputes its views. At the mock's scale this costs about
+        20~ms; at millions of line items it would not.
+  \item[Synthetic evaluation.] The KPI results describe a simulated company. They validate the logic,
+        not a business outcome.
+\end{description}
+
+\section{Future work}
+
+\begin{enumerate}
+  \item \textbf{Authentication on the dashboard} with Entra ID (App Service Easy Auth), and deployment
+        of the dashboard in the Bicep template.
+  \item \textbf{Pilot on a real tenant}: probe, first load, a month of hourly runs, and a comparison of
+        DSO and ageing with the figures SAP's own reports give.
+  \item \textbf{Item-level model} for partial deliveries and invoices, and residual items for partial
+        payments.
+  \item \textbf{Group currency} through a rate table synced from SAP's exchange rate API.
+  \item \textbf{Scale}: indexes driven by query plans, then materialised views refreshed after each sync
+        if latency demands it.
+  \item \textbf{Event-driven trigger}: SAP Event Mesh notifications to start a sync of the affected
+        entity, keeping the hourly poll as a safety net.
+  \item \textbf{Payment-delay prediction}: the mirrored history (customer, amount, terms, past
+        lateness) is exactly the training set for a model that predicts each open item's payment
+        date, which would turn the ageing view into a cash forecast.
+\end{enumerate}

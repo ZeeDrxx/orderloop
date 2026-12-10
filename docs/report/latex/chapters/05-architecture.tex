@@ -1,0 +1,87 @@
+\chapter{Architecture}\label{ch:architecture}
+
+\section{Overview}
+
+Figure~\ref{fig:poster} shows the delivered platform. Data moves left to right through four stages:
+\emph{sources} (SAP S/4HANA Cloud, or the mock that imitates it), \emph{ingestion} (the sync engine
+hosted in an Azure Function), \emph{storage and model} (PostgreSQL tables and views), and
+\emph{value} (dashboard, Power BI, CSV). A band of cross-cutting concerns (security, observability,
+infrastructure as code, continuous integration, local platform) applies to all of them.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/orderloop-architecture.png}
+  \caption{Architecture of OrderLoop (also delivered as an A4 PDF poster).}
+  \label{fig:poster}
+\end{figure}
+
+The design follows one rule: \textbf{state lives in the mirror, logic lives in views}. The sync engine
+knows nothing about stages or KPIs; it copies documents faithfully. Everything finance sees is
+computed by SQL views over the copy, at query time. Changing a KPI definition is therefore a migration,
+reviewed and tested like code, and it applies to the whole history at once, with no backfill.
+
+\section{Components}
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{l l L}
+    \toprule
+    \textbf{Component} & \textbf{Code} & \textbf{Role} \\
+    \midrule
+    OData client & \code{src/core/odata.ts} & Paging, URL building, retries with backoff, \code{/Date()/} and decimal parsing. \\
+    Entity specs & \code{src/core/entities.ts} & For each of the five entities: path, key, change field or window, mapping to a row, child links. \\
+    Sync engine & \code{src/core/sync.ts} & Watermarks, upserts, link replacement, run log. \\
+    Migrations & \code{db/migrations/} & 001 tables, 002 O2C views, 003 insight views. \\
+    Read models & \code{src/core/o2c.ts} & Typed queries for each screen; CSV writer. \\
+    Probe & \code{src/core/probe.ts} & Checks the field mapping against a live system. \\
+    Functions app & \code{functions/} & Timer and HTTP triggers around the sync engine. \\
+    Dashboard & \code{src/app/} & Next.js server components, export routes, \code{/api/sync}, \code{/api/health}. \\
+    Mock SAP & \code{mock-sap/} & Deterministic O2C world served as OData V2. \\
+    Infrastructure & \code{infra/main.bicep} & All Azure resources. \\
+    Power BI & \code{powerbi/} & Read-only role, DAX measures, report guide. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Components and where they live in the repository.}
+  \label{tab:components}
+\end{table}
+
+The same core modules run in three hosts: the Azure Function (scheduled), the Next.js server (on
+demand and at start-up) and a command-line tool (\code{npm run sync}, \code{db:migrate},
+\code{sap:probe}). The Functions app is bundled with esbuild from the same sources, so there is one
+implementation of the sync, not three.
+
+\section{Deployment on Azure}
+
+The Bicep template creates, in one resource group: a Function App on the Flex Consumption plan
+(Node~22) with a system-assigned identity; a storage account for the Functions runtime, with shared
+keys disabled and access through that identity; an Azure Database for PostgreSQL Flexible Server
+(Burstable B1ms, PostgreSQL~16) and its firewall rules; a Key Vault holding the database URL and the
+SAP API key; and a Log Analytics workspace with Application Insights, which the Function reaches with
+Entra ID authentication. App settings reference Key Vault secrets rather than containing them.
+
+The dashboard is a standard Next.js server in a container image (the same image runs the mock SAP
+server locally); it can be hosted on any container service. The template does not deploy it, because
+the target users may already have a reporting front end (Power BI reads the same database).
+
+\section{Design choices}
+
+Table~\ref{tab:choices} records the main choices and the alternatives that were considered.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{l l L}
+    \toprule
+    \textbf{Decision} & \textbf{Chosen} & \textbf{Why, and against what} \\
+    \midrule
+    Change capture & watermark polling & The only option with no tenant configuration; Event Mesh would still need API reads and tenant setup. \\
+    Scheduler and host & Azure Functions (Flex) & Pay per run, managed identity, timer trigger built in. Azure Data Factory has OData connectors but puts the logic in pipelines that are hard to test; a VM or container job costs while idle. \\
+    Target store & PostgreSQL & A few thousand to a few million rows: a relational database is enough, cheap, and Power BI reads it natively. A warehouse (Synapse, Fabric) would add cost without need. \\
+    Transformations & SQL views & Always consistent with the mirror, no refresh to orchestrate. Materialised views or dbt become worthwhile only when query time grows (chapter~\ref{ch:limits}). \\
+    Language & TypeScript & One language for client, sync, dashboard and tests; Node runs it directly with type stripping. \\
+    SQL access & \code{pg} + plain SQL & The views are the model; an ORM would hide them. \\
+    Charts & server-rendered SVG & Twelve bars do not need a chart library or client JavaScript. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Design decisions.}
+  \label{tab:choices}
+\end{table}
